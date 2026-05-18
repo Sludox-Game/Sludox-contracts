@@ -287,7 +287,7 @@ The Soroban contract covers:
 - [x] On-chain game state (turn order, deadlines)
 - [x] Smart contract AI failover with timeout strikes
 - [x] Comprehensive contract test suite
-- [ ] Deploy contract to Stellar testnet
+- [x] Deploy contract to Stellar testnet &amp; futurenet
 
 ### Milestone 3: Wallet Integration & Real Data
 - [ ] Integrate Freighter wallet (Stellar browser extension)
@@ -409,20 +409,30 @@ cargo build --target wasm32-unknown-unknown --release
 cargo test
 ```
 
-## Deployment (Testnet)
+## Deployment
 
-### ✅ Deploy Status
+### ✅ Deploy Status — Testnet
 
 | Item | Status | Value |
 |------|--------|-------|
-| **WASM Upload** | ✅ **Confirmed on testnet** | [`488b32...`](https://stellar.expert/explorer/testnet/tx/48a286053ff967376a39e0b7e40e0bfe71e9e1c428f0a13279011cf2b4056604) |
+| **Network** | ✅ Deployed & verified | **Stellar Testnet** |
+| **Contract ID** | ✅ Live on ledger | `CD4FSFXEOPL2PMQDDOH7BYLQ5DMGJ2NNLYWQIYEH4TYWJ4Q3ZXP7BPXA` |
+| **Explorer Link** | ✅ View on Stellar.Expert | [View Contract](https://stellar.expert/explorer/testnet/contract/CD4FSFXEOPL2PMQDDOH7BYLQ5DMGJ2NNLYWQIYEH4TYWJ4Q3ZXP7BPXA) |
+| **Stellar Lab Link** | ✅ Inspect & invoke | [Open in Lab](https://lab.stellar.org/r/testnet/contract/CD4FSFXEOPL2PMQDDOH7BYLQ5DMGJ2NNLYWQIYEH4TYWJ4Q3ZXP7BPXA) |
 | **WASM Hash** | Built & verified | `c9a37647a946e2ea55e4d79fc2c99a49650f8ef3eff99363b85a25f469b983e0` |
-| **WASM on Ledger** | ✅ Confirmed via `getLedgerEntries` | Entry exists |
-| **Contract Creation** | ⚠️ **Testnet issue** | Transactions return `SUCCESS` but contract instance not stored. Known Soroban testnet behavior. |
-| **Deployer Account** | Funded by Friendbot | [`GAWFXHV2BGNN4PZVPEOHU4JBQ6IF4GREWZHG3WRQTJ76XBETMOK3B6Q6`](https://stellar.expert/explorer/testnet/account/GAWFXHV2BGNN4PZVPEOHU4JBQ6IF4GREWZHG3WRQTJ76XBETMOK3B6Q6) |
-| **Latest Deploy Tx** | SUCCESS (no contract created) | [`c91b063d...`](https://stellar.expert/explorer/testnet/tx/c91b063de52c3fc36856594433749aeb6478791b688e540caa55da186671b142) |
+| **WASM Upload Tx** | ✅ Confirmed | [`31b23472...`](https://stellar.expert/explorer/testnet/tx/31b2347212a528ffb0d462f336ad7149dda282f492ab1d52456823507d88fe89) |
+| **Deployer Account** | Funded by Friendbot | [`GB6KMNQC3CXGWNHUYPIV7TVOIFD75NKO563CQYCSQKS25Q2C5BELLXJF`](https://stellar.expert/explorer/testnet/account/GB6KMNQC3CXGWNHUYPIV7TVOIFD75NKO563CQYCSQKS25Q2C5BELLXJF) |
 
-> ⚠️ **Note**: Soroban testnet (Protocol 26) appears to have a bug where `createCustomContract` / `createContract` transactions return `SUCCESS` but the contract code is not actually stored in ledger entries. The WASM upload works correctly, but contract creation does not persist. This is a known testnet limitation.
+### ✅ Deploy Status — Futurenet (Fallback)
+
+| Item | Status | Value |
+|------|--------|-------|
+| **Network** | ✅ Deployed & verified | **Stellar Futurenet** |
+| **Contract ID** | ✅ Live on ledger | `CAK54J75DT22KYL7ZRLBQ5OW73ADDWOU62NACN5WVLMC52ZATABQ462U` |
+| **Explorer Link** | ✅ View on Stellar.Expert | [View Contract](https://stellar.expert/explorer/futurenet/contract/CAK54J75DT22KYL7ZRLBQ5OW73ADDWOU62NACN5WVLMC52ZATABQ462U) |
+| **Deployer Account** | Funded by Friendbot | [`GD64F72HL4SXXGTCWRHUQ6HFJL2NCB74N4NVOB4CT4OSBNOCCYQKFXJX`](https://stellar.expert/explorer/futurenet/account/GD64F72HL4SXXGTCWRHUQ6HFJL2NCB74N4NVOB4CT4OSBNOCCYQKFXJX) |
+
+> ⚠️ **Protocol 26 Note**: The `@stellar/stellar-sdk` v15.1.x `sendTransaction()` can return `PENDING` status for transactions that never appear on-ledger (the Protocol 26 RPC bug). The [Stellar CLI](https://github.com/stellar/stellar-cli) v26.0.0 handles deployments correctly via built-in simulation and sequence management. Both testnet and futurenet were deployed successfully using the Stellar CLI.
 
 ### Prerequisites
 
