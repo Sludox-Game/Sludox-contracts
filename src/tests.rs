@@ -11,7 +11,10 @@ use soroban_sdk::{
 };
 
 /// Helper to create a match with game state for testing.
-fn setup_match_with_state<'a>(env: &'a Env, contract_id: &'a Address) -> (SludoxContractClient<'a>, Address, Vec<Address>) {
+fn setup_match_with_state<'a>(
+    env: &'a Env,
+    contract_id: &'a Address,
+) -> (SludoxContractClient<'a>, Address, Vec<Address>) {
     let client = SludoxContractClient::new(env, contract_id);
 
     let match_id = Address::generate(env);
@@ -94,12 +97,7 @@ fn test_capture_payout() {
     let client = SludoxContractClient::new(&env, &contract_id);
     client.initialize_match(&match_id, &players, &buy_in);
 
-    client.execute_capture(
-        &match_id,
-        &capturer,
-        &victim,
-        &capture_reward,
-    );
+    client.execute_capture(&match_id, &capturer, &victim, &capture_reward);
 
     let capturer_balance = client.get_player_balance_in_match(&match_id, &capturer);
     let victim_balance = client.get_player_balance_in_match(&match_id, &victim);
@@ -200,12 +198,7 @@ fn test_capture_insufficient_balance() {
     let client = SludoxContractClient::new(&env, &contract_id);
     client.initialize_match(&match_id, &players, &buy_in);
 
-    let result = client.try_execute_capture(
-        &match_id,
-        &capturer,
-        &victim,
-        &capture_reward,
-    );
+    let result = client.try_execute_capture(&match_id, &capturer, &victim, &capture_reward);
     assert_eq!(result, Err(Ok(ContractError::InsufficientBalance)));
 }
 
@@ -229,7 +222,6 @@ fn test_commit_dice_roll() {
 
     client.commit_dice_roll(&match_id, &player, &hash);
 }
-
 
 #[test]
 fn test_commit_dice_wrong_player() {
@@ -331,7 +323,6 @@ fn test_validate_move_from_home() {
     let illegal = client.validate_move(&match_id, &player, &0, &6, &10, &15);
     assert!(!illegal);
 }
-
 
 #[test]
 fn test_validate_move_on_board() {
@@ -449,7 +440,6 @@ fn test_advance_turn() {
     assert_eq!(gs_after.current_turn_index, 1);
 }
 
-
 #[test]
 fn test_advance_turn_wraparound() {
     let env = Env::default();
@@ -521,7 +511,6 @@ fn test_ai_failover_after_two_strikes() {
     assert!(client.is_ai_controlled(&match_id, &inactive));
 }
 
-
 #[test]
 fn test_execute_ai_move() {
     let env = Env::default();
@@ -588,5 +577,3 @@ fn test_execute_ai_move_illegal_token() {
     let result = client.try_execute_ai_move(&match_id, &ai_player, &move_action);
     assert_eq!(result, Err(Ok(ContractError::IllegalMove)));
 }
-
-

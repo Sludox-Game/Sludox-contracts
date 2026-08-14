@@ -37,8 +37,8 @@ pub struct PlayerState {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatchConfig {
-    pub buy_in_amount: i128,       // In stroops
-    pub capture_reward: i128,      // In stroops
+    pub buy_in_amount: i128,  // In stroops
+    pub capture_reward: i128, // In stroops
     pub turn_timeout_seconds: u32,
     pub max_timeout_strikes: u32,
 }
@@ -104,4 +104,3 @@ pub struct AIMoveWhitelist {
     pub to_position: i32,
     pub token_id: u32,
 }
-

@@ -11,8 +11,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractimpl, contracterror, contracttype,
-    Address, Bytes, Env, Map, Vec,
+    contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Map, Vec,
 };
 
 mod types;
@@ -147,7 +146,11 @@ impl SludoxContract {
         buy_in_amount: i128,
     ) -> Result<(), ContractError> {
         // Ensure match doesn't already exist
-        if env.storage().instance().has(&DataKey::Match(match_id.clone())) {
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::Match(match_id.clone()))
+        {
             return Err(ContractError::MatchAlreadyExists);
         }
 
@@ -174,7 +177,9 @@ impl SludoxContract {
             winner_index: -1i128,
         };
 
-        env.storage().instance().set(&DataKey::Match(match_id), &match_state);
+        env.storage()
+            .instance()
+            .set(&DataKey::Match(match_id), &match_state);
 
         Ok(())
     }
@@ -243,7 +248,7 @@ impl SludoxContract {
 
         // Calculate rake
         let rake = match_state.total_escrow * rake_percent / 100;
-        let winner_payout = match_state.total_escrow - rake;
+        let _winner_payout = match_state.total_escrow - rake;
 
         // Find the winner's index in the players list
         let mut winner_idx: i128 = -1i128;
@@ -260,17 +265,27 @@ impl SludoxContract {
         // Update match state
         match_state.status = MatchStatus::Finished;
         match_state.winner_index = winner_idx;
-        env.storage().instance().set(&DataKey::Match(match_id.clone()), &match_state);
+        env.storage()
+            .instance()
+            .set(&DataKey::Match(match_id.clone()), &match_state);
 
         // Also mark game state as finished
         if let Ok(mut gs) = Self::get_game_state_internal(&env, &match_id) {
             gs.finished = true;
-            env.storage().instance().set(&DataKey::GameState(match_id), &gs);
+            env.storage()
+                .instance()
+                .set(&DataKey::GameState(match_id), &gs);
         }
 
         // Accumulate rake
-        let total_rake: i128 = env.storage().instance().get(&DataKey::TotalRake).unwrap_or(0);
-        env.storage().instance().set(&DataKey::TotalRake, &(total_rake + rake));
+        let total_rake: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalRake)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalRake, &(total_rake + rake));
 
         Ok(())
     }
@@ -284,7 +299,8 @@ impl SludoxContract {
         player: Address,
         tokens_lost: u32,
     ) -> Result<(), ContractError> {
-        let current_tickets: u32 = env.storage()
+        let current_tickets: u32 = env
+            .storage()
             .instance()
             .get(&DataKey::LossTickets(player.clone()))
             .unwrap_or(0);
@@ -314,19 +330,14 @@ impl SludoxContract {
         session_key: Address,
         match_id: Address,
     ) -> Result<(), ContractError> {
-        env.storage().instance().set(
-            &DataKey::SessionKey(session_key, match_id),
-            &true,
-        );
+        env.storage()
+            .instance()
+            .set(&DataKey::SessionKey(session_key, match_id), &true);
         Ok(())
     }
 
     /// Verify a session key is authorized for a match.
-    pub fn verify_session_key(
-        env: Env,
-        session_key: Address,
-        match_id: Address,
-    ) -> bool {
+    pub fn verify_session_key(env: Env, session_key: Address, match_id: Address) -> bool {
         env.storage()
             .instance()
             .get(&DataKey::SessionKey(session_key, match_id))
@@ -360,11 +371,17 @@ impl SludoxContract {
             commit_hash,
             match_id: match_id.clone(),
         };
-        if env.storage().instance().has(&DataKey::DiceCommit(dc_key.clone())) {
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::DiceCommit(dc_key.clone()))
+        {
             return Err(ContractError::DiceAlreadyCommitted);
         }
 
-        env.storage().instance().set(&DataKey::DiceCommit(dc_key), &true);
+        env.storage()
+            .instance()
+            .set(&DataKey::DiceCommit(dc_key), &true);
         Ok(())
     }
 
@@ -380,7 +397,7 @@ impl SludoxContract {
         nonce: u64,
         value: u32,
     ) -> Result<u32, ContractError> {
-        if value < 1 || value > 6 {
+        if !(1..=6).contains(&value) {
             return Err(ContractError::InvalidDiceValue);
         }
 
@@ -391,15 +408,27 @@ impl SludoxContract {
             match_id: match_id.clone(),
         };
 
-        if !env.storage().instance().has(&DataKey::DiceCommit(dc_key.clone())) {
+        if !env
+            .storage()
+            .instance()
+            .has(&DataKey::DiceCommit(dc_key.clone()))
+        {
             return Err(ContractError::NoDiceCommitment);
         }
-        if env.storage().instance().has(&DataKey::CommitmentUsed(dc_key.clone())) {
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::CommitmentUsed(dc_key.clone()))
+        {
             return Err(ContractError::DiceAlreadyRevealed);
         }
 
-        env.storage().instance().set(&DataKey::CommitmentUsed(dc_key), &true);
-        env.storage().instance().set(&DataKey::CurrentDiceValue(match_id.clone()), &value);
+        env.storage()
+            .instance()
+            .set(&DataKey::CommitmentUsed(dc_key), &true);
+        env.storage()
+            .instance()
+            .set(&DataKey::CurrentDiceValue(match_id.clone()), &value);
         Ok(value)
     }
 
@@ -411,7 +440,7 @@ impl SludoxContract {
         env: Env,
         match_id: Address,
         player: Address,
-        token_id: u32,
+        _token_id: u32,
         dice_value: u32,
         from_pos: i32,
         to_pos: i32,
@@ -428,20 +457,21 @@ impl SludoxContract {
             return Err(ContractError::NotYourTurn);
         }
 
-        let stored_value: u32 = env.storage()
+        let stored_value: u32 = env
+            .storage()
             .instance()
             .get(&DataKey::CurrentDiceValue(match_id.clone()))
             .ok_or(ContractError::InvalidDiceValue)?;
         if stored_value != dice_value {
             return Err(ContractError::InvalidDiceValue);
         }
-        if dice_value < 1 || dice_value > 6 {
+        if !(1..=6).contains(&dice_value) {
             return Err(ContractError::InvalidDiceValue);
         }
 
         let legal = if from_pos == -1 {
             dice_value == 6
-        } else if from_pos >= 0 && from_pos <= 51 {
+        } else if (0..=51).contains(&from_pos) {
             let delta = to_pos - from_pos;
             delta == dice_value as i32
         } else if from_pos >= 52 {
@@ -473,7 +503,11 @@ impl SludoxContract {
             return Err(ContractError::MatchAlreadyFinished);
         }
 
-        if env.storage().instance().has(&DataKey::GameState(match_id.clone())) {
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::GameState(match_id.clone()))
+        {
             return Err(ContractError::MatchAlreadyExists);
         }
 
@@ -493,21 +527,20 @@ impl SludoxContract {
             finished: false,
         };
 
-        env.storage().instance().set(&DataKey::GameState(match_id), &game_state);
+        env.storage()
+            .instance()
+            .set(&DataKey::GameState(match_id), &game_state);
         Ok(())
     }
 
     /// Advance the turn to the next eligible player.
-    pub fn advance_turn(
-        env: Env,
-        match_id: Address,
-    ) -> Result<(), ContractError> {
+    pub fn advance_turn(env: Env, match_id: Address) -> Result<(), ContractError> {
         let mut game_state = Self::get_game_state_internal(&env, &match_id)?;
         if game_state.finished {
             return Err(ContractError::MatchAlreadyFinished);
         }
 
-        let num_players = game_state.turn_order.len() as u32;
+        let num_players = game_state.turn_order.len();
         if num_players == 0 {
             return Err(ContractError::GameStateNotFound);
         }
@@ -516,7 +549,9 @@ impl SludoxContract {
         let current_time = env.ledger().timestamp();
         game_state.turn_deadline = current_time + 60;
 
-        env.storage().instance().set(&DataKey::GameState(match_id), &game_state);
+        env.storage()
+            .instance()
+            .set(&DataKey::GameState(match_id), &game_state);
         Ok(())
     }
 
@@ -545,19 +580,32 @@ impl SludoxContract {
             return Err(ContractError::TurnNotExpired);
         }
 
-        let strikes = game_state.timeout_strikes.get(inactive_player.clone()).unwrap_or(0);
+        let strikes = game_state
+            .timeout_strikes
+            .get(inactive_player.clone())
+            .unwrap_or(0);
         let new_strikes = strikes + 1;
-        game_state.timeout_strikes.set(inactive_player.clone(), new_strikes);
+        game_state
+            .timeout_strikes
+            .set(inactive_player.clone(), new_strikes);
 
         if new_strikes >= 2 {
-            if game_state.ai_controlled.get(inactive_player.clone()).unwrap_or(false) {
+            if game_state
+                .ai_controlled
+                .get(inactive_player.clone())
+                .unwrap_or(false)
+            {
                 return Err(ContractError::AlreadyAIControlled);
             }
             game_state.ai_controlled.set(inactive_player.clone(), true);
-            env.storage().instance().set(&DataKey::AIControl(inactive_player.clone()), &true);
+            env.storage()
+                .instance()
+                .set(&DataKey::AIControl(inactive_player.clone()), &true);
         }
 
-        env.storage().instance().set(&DataKey::GameState(match_id.clone()), &game_state);
+        env.storage()
+            .instance()
+            .set(&DataKey::GameState(match_id.clone()), &game_state);
         env.storage().instance().set(
             &DataKey::InactivityTimer(match_id, inactive_player),
             &current_time,
@@ -579,7 +627,10 @@ impl SludoxContract {
         Self::verify_player_in_match(&match_state, &ai_player)?;
 
         let game_state = Self::get_game_state_internal(&env, &match_id)?;
-        let is_ai = game_state.ai_controlled.get(ai_player.clone()).unwrap_or(false);
+        let is_ai = game_state
+            .ai_controlled
+            .get(ai_player.clone())
+            .unwrap_or(false);
         if !is_ai {
             return Err(ContractError::NotAIControlled);
         }
@@ -627,12 +678,17 @@ impl SludoxContract {
 
     /// Get the total platform rake collected.
     pub fn get_total_rake(env: Env) -> i128 {
-        env.storage().instance().get(&DataKey::TotalRake).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalRake)
+            .unwrap_or(0)
     }
 
     /// Get the current dice value for a match.
     pub fn get_current_dice_value(env: Env, match_id: Address) -> Option<u32> {
-        env.storage().instance().get(&DataKey::CurrentDiceValue(match_id))
+        env.storage()
+            .instance()
+            .get(&DataKey::CurrentDiceValue(match_id))
     }
 
     /// Query whether a player is AI-controlled in a match.
@@ -684,7 +740,10 @@ impl SludoxContract {
 
     fn current_turn_player(game_state: &GameState) -> Result<Address, ContractError> {
         let idx = game_state.current_turn_index;
-        let player = game_state.turn_order.get(idx).ok_or(ContractError::GameStateNotFound)?;
+        let player = game_state
+            .turn_order
+            .get(idx)
+            .ok_or(ContractError::GameStateNotFound)?;
         Ok(player)
     }
 
