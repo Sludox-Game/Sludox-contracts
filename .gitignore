@@ -3,3 +3,6 @@ node_modules/
 package-lock.json
 package.json
 *.bak
+
+# Soroban test snapshots (generated artifacts)
+**/test_snapshots/
