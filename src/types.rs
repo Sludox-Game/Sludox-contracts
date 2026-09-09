@@ -41,6 +41,7 @@ pub struct MatchConfig {
     pub capture_reward: i128, // In stroops
     pub turn_timeout_seconds: u32,
     pub max_timeout_strikes: u32,
+    pub token: Option<Address>,
 }
 
 /// Rebate pool entry

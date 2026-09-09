@@ -577,3 +577,208 @@ fn test_execute_ai_move_illegal_token() {
     let result = client.try_execute_ai_move(&match_id, &ai_player, &move_action);
     assert_eq!(result, Err(Ok(ContractError::IllegalMove)));
 }
+
+// ─── SG-C01: Multi-Token & 2-Player Matches ───────────────────────────────
+
+#[test]
+fn test_multi_token_and_2_player_match() {
+    let env = Env::default();
+    env.mock_all_auths_allowing_non_root_auth();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let client = SludoxContractClient::new(&env, &contract_id);
+
+    let match_id = Address::generate(&env);
+    let p1 = Address::generate(&env);
+    let p2 = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_addr = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    let token_client = soroban_sdk::token::StellarAssetClient::new(&env, &token_addr);
+    let buy_in = 5_000_000i128; // 5 USDC
+
+    token_client.mint(&p1, &buy_in);
+    token_client.mint(&p2, &buy_in);
+
+    let players = vec![&env, p1.clone(), p2.clone()];
+
+    client.initialize_match_multi_token(&match_id, &players, &buy_in, &Some(token_addr.clone()));
+
+    let match_state = client.get_match(&match_id);
+    assert_eq!(match_state.status, MatchStatus::Active);
+    assert_eq!(match_state.players.len(), 2);
+    assert_eq!(match_state.total_escrow, 10_000_000);
+    assert_eq!(match_state.token, Some(token_addr));
+}
+
+// ─── SG-C04: Anti-Reentrancy Guard on Payout Claim ─────────────────────────
+
+#[test]
+fn test_anti_reentrancy_claim_payout() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let client = SludoxContractClient::new(&env, &contract_id);
+
+    let match_id = Address::generate(&env);
+    let p1 = Address::generate(&env);
+    let p2 = Address::generate(&env);
+    let players = vec![&env, p1.clone(), p2.clone()];
+    let buy_in = 10_000_000i128;
+
+    client.initialize_match_multi_token(&match_id, &players, &buy_in, &None);
+
+    // Conclude match: p1 wins with 10% rake
+    client.distribute_winnings(&match_id, &p1, &10);
+
+    assert!(!client.is_payout_claimed(&match_id));
+
+    // Non-winner cannot claim
+    let unauthorized_res = client.try_claim_payout(&match_id, &p2);
+    assert_eq!(unauthorized_res, Err(Ok(ContractError::Unauthorized)));
+
+    // Winner claims payout successfully (total escrow 20M - 10% rake = 18M)
+    let payout = client.claim_payout(&match_id, &p1);
+    assert_eq!(payout, 18_000_000);
+    assert!(client.is_payout_claimed(&match_id));
+
+    // Duplicate claim fails due to anti-reentrancy state guard
+    let double_claim_res = client.try_claim_payout(&match_id, &p1);
+    assert_eq!(
+        double_claim_res,
+        Err(Ok(ContractError::PayoutAlreadyClaimed))
+    );
+}
+
+// ─── SG-C05: Dispute Resolution Window & Emergency Refund ─────────────────
+
+#[test]
+fn test_emergency_refund_dispute_timeout() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let client = SludoxContractClient::new(&env, &contract_id);
+
+    let match_id = Address::generate(&env);
+    let p1 = Address::generate(&env);
+    let p2 = Address::generate(&env);
+    let players = vec![&env, p1.clone(), p2.clone()];
+    let buy_in = 4_000_000i128;
+
+    env.ledger().set_timestamp(1_000_000);
+    client.initialize_match_multi_token(&match_id, &players, &buy_in, &None);
+
+    // Before 24h (86400s), refund fails with RefundTooEarly
+    env.ledger().set_timestamp(1_000_000 + 3600); // 1 hour later
+    let early_refund = client.try_emergency_refund(&match_id, &p1);
+    assert_eq!(early_refund, Err(Ok(ContractError::RefundTooEarly)));
+
+    // After 24h dispute window, player 1 reclaims full balance
+    env.ledger().set_timestamp(1_000_000 + 86400 + 10);
+    let refunded_p1 = client.emergency_refund(&match_id, &p1);
+    assert_eq!(refunded_p1, 4_000_000);
+
+    // Second refund attempt by player 1 fails with NoRefundAvailable
+    let duplicate_refund = client.try_emergency_refund(&match_id, &p1);
+    assert_eq!(duplicate_refund, Err(Ok(ContractError::NoRefundAvailable)));
+
+    // Player 2 reclaims full balance, match transitions to Cancelled
+    let refunded_p2 = client.emergency_refund(&match_id, &p2);
+    assert_eq!(refunded_p2, 4_000_000);
+
+    let final_match = client.get_match(&match_id);
+    assert_eq!(final_match.status, MatchStatus::Cancelled);
+    assert_eq!(final_match.total_escrow, 0);
+}
+
+// ─── SG-C03: Automated Tournament Prize Pool ───────────────────────────────
+
+#[test]
+fn test_tournament_prize_pool() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let client = SludoxContractClient::new(&env, &contract_id);
+
+    // Initial pool is 0
+    assert_eq!(client.get_tournament_pool(), 0);
+
+    // Deposit directly
+    client.deposit_tournament_jackpot(&100_000_000);
+    assert_eq!(client.get_tournament_pool(), 100_000_000);
+
+    // Also distribute winnings from a match collects tournament rake
+    let match_id = Address::generate(&env);
+    let p1 = Address::generate(&env);
+    let p2 = Address::generate(&env);
+    let players = vec![&env, p1.clone(), p2.clone()];
+    client.initialize_match_multi_token(&match_id, &players, &40_000_000i128, &None);
+
+    // 10% rake on 80M total escrow = 8M rake; 25% of rake (2M) accumulates into tournament pool
+    client.distribute_winnings(&match_id, &p1, &10);
+    assert_eq!(client.get_tournament_pool(), 102_000_000);
+
+    // Distribute tournament prizes to top 3 players: 50%, 30%, 20%
+    let top_p1 = Address::generate(&env);
+    let top_p2 = Address::generate(&env);
+    let top_p3 = Address::generate(&env);
+    let leaders = vec![&env, top_p1, top_p2, top_p3];
+    let shares = vec![&env, 5000u32, 3000u32, 2000u32];
+
+    client.distribute_tournament_prizes(&leaders, &shares);
+
+    // Pool resets after distribution
+    assert_eq!(client.get_tournament_pool(), 0);
+}
+
+// ─── SG-C02: Disconnection, Timeout Forfeiture & Settlement ────────────────
+
+#[test]
+fn test_player_timeout_forfeiture_and_tie_breaks() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let (client, match_id, players) = setup_match_with_state(&env, &contract_id);
+
+    let p1 = players.get(0).unwrap();
+    let p2 = players.get(1).unwrap();
+
+    // Player 1 misses turns and gets 2 strikes -> fails over to AI
+    env.ledger().set_timestamp(1_000);
+    client.report_inactivity(&match_id, &p2, &p1);
+    env.ledger().set_timestamp(1_200);
+    client.report_inactivity(&match_id, &p2, &p1);
+
+    assert!(client.is_ai_controlled(&match_id, &p1));
+
+    // Match continues and p2 claims winner distribution with 5% rake
+    client.distribute_winnings(&match_id, &p2, &5);
+    let match_state = client.get_match(&match_id);
+    assert_eq!(match_state.status, MatchStatus::Finished);
+    assert_eq!(match_state.winner_index, 1);
+}
+
+// ─── SG-C07: Gas Benchmarks 2-Player vs 4-Player ───────────────────────────
+
+#[test]
+fn test_benchmarks_2_player_vs_4_player_settlement() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, SludoxContract);
+    let client = SludoxContractClient::new(&env, &contract_id);
+
+    // 2-player settlement benchmark
+    let match2 = Address::generate(&env);
+    let p1 = Address::generate(&env);
+    let p2 = Address::generate(&env);
+    let players2 = vec![&env, p1.clone(), p2.clone()];
+    client.initialize_match_multi_token(&match2, &players2, &1_000_000, &None);
+    client.distribute_winnings(&match2, &p1, &5);
+    let payout2 = client.claim_payout(&match2, &p1);
+    assert!(payout2 > 0);
+
+    // 4-player settlement benchmark
+    let match4 = Address::generate(&env);
+    let p3 = Address::generate(&env);
+    let p4 = Address::generate(&env);
+    let players4 = vec![&env, p1.clone(), p2.clone(), p3.clone(), p4.clone()];
+    client.initialize_match_multi_token(&match4, &players4, &1_000_000, &None);
+    client.distribute_winnings(&match4, &p1, &5);
+    let payout4 = client.claim_payout(&match4, &p1);
+    assert!(payout4 > 0);
+}

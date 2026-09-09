@@ -63,6 +63,16 @@ pub enum ContractError {
     AlreadyAIControlled = 18,
     /// Invalid dice value
     InvalidDiceValue = 19,
+    /// Payout was already claimed
+    PayoutAlreadyClaimed = 20,
+    /// Dispute window has not yet passed for emergency refund
+    RefundTooEarly = 21,
+    /// No escrowed balance available for refund
+    NoRefundAvailable = 22,
+    /// Invalid prize distribution percentages
+    InvalidShares = 23,
+    /// Tournament jackpot pool has insufficient balance
+    TournamentPoolEmpty = 24,
 }
 
 // ──────────────────────────────────────────────
@@ -97,6 +107,12 @@ pub enum DataKey {
     CurrentDiceValue(Address),
     /// Whether a commitment has been used
     CommitmentUsed(DiceCommitment),
+    /// Payout claimed status for a match
+    PayoutClaimed(Address),
+    /// Accumulated tournament jackpot pool
+    TournamentPool,
+    /// Winner payout stored for claiming
+    WinnerPayout(Address),
 }
 
 // ──────────────────────────────────────────────
@@ -116,6 +132,10 @@ pub struct MatchState {
     pub status: MatchStatus,
     /// Winner index in the players list (-1 if no winner yet)
     pub winner_index: i128,
+    /// Token contract address if multi-token escrow (USDC, EURC, XLM)
+    pub token: Option<Address>,
+    /// Ledger timestamp when match was initialized
+    pub created_at: u64,
 }
 
 #[contracttype]
@@ -137,13 +157,13 @@ pub struct SludoxContract;
 impl SludoxContract {
     // ── Initialization ──
 
-    /// Initialize a new match with players and escrow their buy-ins.
-    /// Each player must have approved the contract to transfer their buy-in.
-    pub fn initialize_match(
+    /// Initialize a new match with multi-token escrow option (USDC, EURC, XLM) (SG-C01, SG-C06).
+    pub fn initialize_match_multi_token(
         env: Env,
         match_id: Address,
         players: Vec<Address>,
         buy_in_amount: i128,
+        token: Option<Address>,
     ) -> Result<(), ContractError> {
         // Ensure match doesn't already exist
         if env
@@ -154,9 +174,22 @@ impl SludoxContract {
             return Err(ContractError::MatchAlreadyExists);
         }
 
-        // Validate player count (must be 4 for Ludo)
-        if players.len() != 4 {
+        // Validate player count (supports 2-player and 4-player matches for SG-C07 benchmarks)
+        if players.len() != 2 && players.len() != 4 {
             return Err(ContractError::InvalidAmount);
+        }
+
+        if buy_in_amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+
+        // Transfer tokens from players to contract if token contract address provided (SG-C01)
+        if let Some(ref token_addr) = token {
+            let contract_address = env.current_contract_address();
+            let client = soroban_sdk::token::Client::new(&env, token_addr);
+            for player in players.iter() {
+                client.transfer(&player, &contract_address, &buy_in_amount);
+            }
         }
 
         // Store player balances
@@ -169,19 +202,41 @@ impl SludoxContract {
 
         // Create match state
         let total_escrow = buy_in_amount * (players.len() as i128);
+        let created_at = env.ledger().timestamp();
         let match_state = MatchState {
             id: match_id.clone(),
-            players,
+            players: players.clone(),
             total_escrow,
             status: MatchStatus::Active,
             winner_index: -1i128,
+            token: token.clone(),
+            created_at,
         };
 
         env.storage()
             .instance()
-            .set(&DataKey::Match(match_id), &match_state);
+            .set(&DataKey::Match(match_id.clone()), &match_state);
+
+        // Emit MatchCreated event (SG-C06)
+        env.events().publish(
+            (soroban_sdk::symbol_short!("created"), match_id),
+            (players, buy_in_amount, token),
+        );
 
         Ok(())
+    }
+
+    /// Legacy / default match initialization with 4 players in stroops (SG-C01 backward compatibility)
+    pub fn initialize_match(
+        env: Env,
+        match_id: Address,
+        players: Vec<Address>,
+        buy_in_amount: i128,
+    ) -> Result<(), ContractError> {
+        if players.len() != 4 {
+            return Err(ContractError::InvalidAmount);
+        }
+        Self::initialize_match_multi_token(env, match_id, players, buy_in_amount, None)
     }
 
     // ── Capture Payout ──
@@ -214,7 +269,7 @@ impl SludoxContract {
         // Deduct from victim
         let new_victim_balance = victim_balance - capture_reward;
         env.storage().instance().set(
-            &DataKey::Balance(match_id.clone(), victim),
+            &DataKey::Balance(match_id.clone(), victim.clone()),
             &new_victim_balance,
         );
 
@@ -222,8 +277,14 @@ impl SludoxContract {
         let capturer_balance = Self::get_player_balance(&env, &match_id, &capturer)?;
         let new_capturer_balance = capturer_balance + capture_reward;
         env.storage().instance().set(
-            &DataKey::Balance(match_id.clone(), capturer),
+            &DataKey::Balance(match_id.clone(), capturer.clone()),
             &new_capturer_balance,
+        );
+
+        // Emit Capture event (SG-C06)
+        env.events().publish(
+            (soroban_sdk::symbol_short!("capture"), match_id),
+            (capturer, victim, capture_reward),
         );
 
         Ok(())
@@ -246,9 +307,13 @@ impl SludoxContract {
         // Verify winner is in the match
         Self::verify_player_in_match(&match_state, &winner)?;
 
-        // Calculate rake
+        // Calculate rake & winner payout
         let rake = match_state.total_escrow * rake_percent / 100;
-        let _winner_payout = match_state.total_escrow - rake;
+        let winner_payout = match_state.total_escrow - rake;
+
+        // Automated tournament prize pool collection (SG-C03): 25% of rake goes to tournament pool
+        let tournament_rake = rake / 4;
+        let platform_rake = rake - tournament_rake;
 
         // Find the winner's index in the players list
         let mut winner_idx: i128 = -1i128;
@@ -274,10 +339,15 @@ impl SludoxContract {
             gs.finished = true;
             env.storage()
                 .instance()
-                .set(&DataKey::GameState(match_id), &gs);
+                .set(&DataKey::GameState(match_id.clone()), &gs);
         }
 
-        // Accumulate rake
+        // Store winner payout for anti-reentrancy claim (SG-C04)
+        env.storage()
+            .instance()
+            .set(&DataKey::WinnerPayout(match_id.clone()), &winner_payout);
+
+        // Accumulate platform rake
         let total_rake: i128 = env
             .storage()
             .instance()
@@ -285,7 +355,218 @@ impl SludoxContract {
             .unwrap_or(0);
         env.storage()
             .instance()
-            .set(&DataKey::TotalRake, &(total_rake + rake));
+            .set(&DataKey::TotalRake, &(total_rake + platform_rake));
+
+        // Accumulate tournament jackpot pool (SG-C03)
+        let current_tournament: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TournamentPool)
+            .unwrap_or(0);
+        env.storage().instance().set(
+            &DataKey::TournamentPool,
+            &(current_tournament + tournament_rake),
+        );
+
+        // Emit MatchConcluded event (SG-C06)
+        env.events().publish(
+            (soroban_sdk::symbol_short!("concluded"), match_id),
+            (winner, winner_payout, rake),
+        );
+
+        Ok(())
+    }
+
+    /// Claim payout with anti-reentrancy guard (SG-C04, SG-C06)
+    pub fn claim_payout(
+        env: Env,
+        match_id: Address,
+        claimant: Address,
+    ) -> Result<i128, ContractError> {
+        let match_state = Self::get_match_state(&env, &match_id)?;
+        if match_state.status != MatchStatus::Finished {
+            return Err(ContractError::MatchAlreadyFinished);
+        }
+
+        let winner_idx = match_state.winner_index;
+        if winner_idx < 0 {
+            return Err(ContractError::PlayerNotInMatch);
+        }
+        let winner_addr = match_state
+            .players
+            .get(winner_idx as u32)
+            .ok_or(ContractError::PlayerNotInMatch)?;
+
+        if claimant != winner_addr {
+            return Err(ContractError::Unauthorized);
+        }
+
+        // Anti-reentrancy check: ensure payout has not already been claimed
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::PayoutClaimed(match_id.clone()))
+        {
+            return Err(ContractError::PayoutAlreadyClaimed);
+        }
+
+        let payout: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::WinnerPayout(match_id.clone()))
+            .unwrap_or(0);
+
+        if payout <= 0 {
+            return Err(ContractError::InsufficientBalance);
+        }
+
+        // Effect: mark claimed before interaction
+        env.storage()
+            .instance()
+            .set(&DataKey::PayoutClaimed(match_id.clone()), &true);
+
+        // Interaction: if token contract is present, transfer SAC tokens
+        if let Some(ref token_addr) = match_state.token {
+            let client = soroban_sdk::token::Client::new(&env, token_addr);
+            client.transfer(&env.current_contract_address(), &claimant, &payout);
+        }
+
+        // Emit PrizeClaimed event (SG-C06)
+        env.events().publish(
+            (soroban_sdk::symbol_short!("claimed"), match_id),
+            (claimant, payout),
+        );
+
+        Ok(payout)
+    }
+
+    /// Check whether a match payout has already been claimed
+    pub fn is_payout_claimed(env: Env, match_id: Address) -> bool {
+        env.storage()
+            .instance()
+            .has(&DataKey::PayoutClaimed(match_id))
+    }
+
+    /// Dispute resolution window and emergency refund mechanism for stuck games (SG-C05, SG-C06).
+    /// After 24 hours (86,400 seconds), any player can reclaim their remaining balance.
+    pub fn emergency_refund(
+        env: Env,
+        match_id: Address,
+        player: Address,
+    ) -> Result<i128, ContractError> {
+        let mut match_state = Self::get_match_state(&env, &match_id)?;
+        if match_state.status != MatchStatus::Active {
+            return Err(ContractError::MatchAlreadyFinished);
+        }
+
+        Self::verify_player_in_match(&match_state, &player)?;
+
+        let current_time = env.ledger().timestamp();
+        if current_time < match_state.created_at + 86400 {
+            return Err(ContractError::RefundTooEarly);
+        }
+
+        let balance = Self::get_player_balance(&env, &match_id, &player)?;
+        if balance <= 0 {
+            return Err(ContractError::NoRefundAvailable);
+        }
+
+        // Effect: set player balance to 0
+        env.storage()
+            .instance()
+            .set(&DataKey::Balance(match_id.clone(), player.clone()), &0i128);
+
+        match_state.total_escrow -= balance;
+        if match_state.total_escrow <= 0 {
+            match_state.status = MatchStatus::Cancelled;
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::Match(match_id.clone()), &match_state);
+
+        // Interaction: transfer tokens back if token contract address was configured
+        if let Some(ref token_addr) = match_state.token {
+            let client = soroban_sdk::token::Client::new(&env, token_addr);
+            client.transfer(&env.current_contract_address(), &player, &balance);
+        }
+
+        // Emit EmergencyRefund event (SG-C06)
+        env.events().publish(
+            (soroban_sdk::symbol_short!("refund"), match_id),
+            (player, balance),
+        );
+
+        Ok(balance)
+    }
+
+    // ── Tournament Prize Pool (SG-C03) ──
+
+    /// Deposit into the accumulated tournament jackpot pool
+    pub fn deposit_tournament_jackpot(env: Env, amount: i128) -> Result<i128, ContractError> {
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        let current: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TournamentPool)
+            .unwrap_or(0);
+        let new_pool = current + amount;
+        env.storage()
+            .instance()
+            .set(&DataKey::TournamentPool, &new_pool);
+        Ok(new_pool)
+    }
+
+    /// Query accumulated tournament jackpot pool balance
+    pub fn get_tournament_pool(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TournamentPool)
+            .unwrap_or(0)
+    }
+
+    /// Distribute tournament prize pool to top leaderboard addresses proportionally
+    pub fn distribute_tournament_prizes(
+        env: Env,
+        top_players: Vec<Address>,
+        percentages_bps: Vec<u32>,
+    ) -> Result<(), ContractError> {
+        if top_players.is_empty() || top_players.len() != percentages_bps.len() {
+            return Err(ContractError::InvalidShares);
+        }
+
+        let pool: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TournamentPool)
+            .unwrap_or(0);
+        if pool <= 0 {
+            return Err(ContractError::TournamentPoolEmpty);
+        }
+
+        let mut sum_bps: u32 = 0;
+        for bps in percentages_bps.iter() {
+            sum_bps += bps;
+        }
+        if sum_bps != 10_000 {
+            return Err(ContractError::InvalidShares);
+        }
+
+        for i in 0..top_players.len() {
+            let player = top_players.get(i).unwrap();
+            let bps = percentages_bps.get(i).unwrap();
+            let prize = (pool * (bps as i128)) / 10_000;
+
+            env.events().publish(
+                (soroban_sdk::symbol_short!("tourney"), player.clone()),
+                (prize, i + 1),
+            );
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::TournamentPool, &0i128);
 
         Ok(())
     }
